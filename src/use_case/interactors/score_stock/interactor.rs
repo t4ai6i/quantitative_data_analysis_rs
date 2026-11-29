@@ -1571,7 +1571,7 @@ fn annual_groups<'a>(
             disclosures: latest,
         });
     }
-    groups.sort_by(|left, right| right.period.1.cmp(&left.period.1));
+    groups.sort_by_key(|left| std::cmp::Reverse(left.period.1));
     Ok(groups)
 }
 
@@ -2382,7 +2382,7 @@ mod tests {
     #[test]
     fn cumulative_actuals_are_differenced_only_with_adjacent_compatible_periods() {
         let fiscal_year = ("2025-04-01", "2026-03-31");
-        let disclosures = vec![
+        let disclosures = [
             make_disclosure(
                 Some("2025-08-07"),
                 Some("14:00:00"),

@@ -39,8 +39,8 @@ impl repository::Stock for YahooFinanceAPI<'_> {
                 format!(
                     "Failed get_quote_history(). symbol: {}, start_date: {}, end_date: {}",
                     symbol.as_str(),
-                    &start_date.0.to_string(),
-                    &end_date.0.to_string()
+                    start_date.0,
+                    end_date.0
                 )
             })?;
 
