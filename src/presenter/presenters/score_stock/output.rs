@@ -93,7 +93,9 @@ pub struct MetricAudit {
     pub reasons: Vec<ScoreReasonCode>,
 }
 
-/// A fiscal quarter's actuals derived from compatible cumulative disclosures.
+/// A fiscal quarter's actuals for one value scope and source document basis.
+///
+/// Consolidated statements produce both consolidated and individual records.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SingleQuarterActual {
     pub fiscal_year_start: Option<NaiveDate>,
@@ -101,6 +103,7 @@ pub struct SingleQuarterActual {
     pub quarter: FiscalQuarter,
     pub period_start: Option<NaiveDate>,
     pub period_end: Option<NaiveDate>,
+    /// Scope of the values; source references separately retain the document scope.
     pub accounting_scope: crate::domain::models::statement::model::AccountingScope,
     pub document_basis: Option<String>,
     pub values: BTreeMap<String, SingleQuarterValue>,

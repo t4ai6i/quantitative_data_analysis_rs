@@ -95,6 +95,46 @@ meaning for disclosures whose periods or document basis do not meet these
 checks. The `NC`-less fields may represent consolidated or individual values
 depending on document type; neither accounting basis nor consolidation status
 is inferred when the document does not establish it.
+`quarterly_actuals[].accounting_scope` identifies the **value** scope, while each
+source reference's `document_scope` identifies the statement's scope and
+`value_scope` identifies the selected values. The actual-field mapping follows
+the [J-Quants summary specification](https://jpx-jquants.com/ja/spec/fin-summary):
+
+| Statement scope | Value scope | Sales / operating profit / ordinary profit / net income |
+| --- | --- | --- |
+| Consolidated | Consolidated | `Sales / OP / OdP / NP` |
+| Consolidated | Individual | `NCSales / NCOP / NCOdP / NCNP` |
+| Non-consolidated | Individual | `Sales / OP / OdP / NP` |
+
+Consolidated statements produce two records per quarter, including an
+undetermined individual record when its fields are blank or absent.
+Non-consolidated statements produce only an individual record, never a
+consolidated record. Unknown scope selects none of the four metrics.
+Zero and negative amounts are valid. Blank, absent, or `null` values remain
+unknown; no other field or older disclosure fills them. For example, individual
+`OP` cumulative inputs of 59,000,000 in Q1 and 0 in Q2 produce Q2 cumulative
+0 and Q2 single-quarter -59,000,000.
+
+The JSON/Rust field layout is unchanged, but consumers must no longer assume one
+record per fiscal year and quarter or select by array position. Match fiscal-year
+boundaries, quarter, value `accounting_scope`, and `document_basis`; do not combine
+individual values from consolidated and non-consolidated document bases.
+FY is represented by Q4, with FY cumulative actual in
+`current_cumulative_input` and FY minus 3Q in `result`, not a separate annual
+record. Regenerate derived reports/caches after updating the library; preserved
+raw `source_fields` can be reused without refetching complete source histories.
+The raw `operating_profit` and `non_consolidated_operating_profit` fields still
+preserve `OP` and `NCOP` respectively, not normalized value-scope aliases.
+These actual-field rules do not change the separate `F...`/`FNC...` forecast rules.
+
+For each compatible quarter, the latest disclosure at or before the cutoff is
+selected, including corrections. A latest blank stays unknown. A correction to
+the prior quarter disclosed after the selected current quarter prevents
+subtraction because disclosure-time order is incompatible; the library does not
+silently substitute an older prior value. The fetched J-Quants values are the
+source of truth: filtering disclosure timestamps cannot reconstruct a
+provider value that was overwritten by a later correction.
+
 The `source_fields` map preserves a source JSON `null` as `None`, a blank string
 as `Some("")`, and an absent key as no map entry. J-Quants documents string
 fields with empty strings for missing values; it does not define the meaning of
