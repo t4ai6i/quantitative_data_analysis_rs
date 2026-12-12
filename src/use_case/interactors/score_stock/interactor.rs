@@ -97,7 +97,7 @@ fn derive_single_quarter_actuals(
         };
         let prefix = format!("{period_type}FinancialStatements_");
         let Some(document_basis) = disclosure.document_type.strip_prefix(&prefix) else {
-            actuals.push(undetermined_quarter(
+            actuals.extend(undetermined_quarter(
                 disclosure,
                 quarter,
                 None,
@@ -111,7 +111,7 @@ fn derive_single_quarter_actuals(
             disclosure.current_period_start,
             disclosure.current_period_end,
         ) else {
-            actuals.push(undetermined_quarter(
+            actuals.extend(undetermined_quarter(
                 disclosure,
                 quarter,
                 Some(document_basis.to_owned()),
@@ -125,7 +125,7 @@ fn derive_single_quarter_actuals(
             || (quarter == output::FiscalQuarter::Q4 && period_end != fiscal_year_end)
             || (quarter != output::FiscalQuarter::Q4 && period_end == fiscal_year_end)
         {
-            actuals.push(undetermined_quarter(
+            actuals.extend(undetermined_quarter(
                 disclosure,
                 quarter,
                 Some(document_basis.to_owned()),
@@ -203,78 +203,80 @@ fn derive_single_quarter_actuals(
             if scope == AccountingScope::Unknown {
                 period_reasons.push(output::ScoreReasonCode::UnknownAccountingScope);
             }
-            let current_sources = current
-                .iter()
-                .map(|item| disclosure_reference(item, item.accounting_scope))
-                .collect::<Vec<_>>();
-            let prior_sources = prior
-                .iter()
-                .map(|item| disclosure_reference(item, item.accounting_scope))
-                .collect::<Vec<_>>();
-            let mut values = BTreeMap::new();
+            for &value_scope in quarterly_value_scopes(scope) {
+                let current_sources = current
+                    .iter()
+                    .map(|item| disclosure_reference(item, value_scope))
+                    .collect::<Vec<_>>();
+                let prior_sources = prior
+                    .iter()
+                    .map(|item| disclosure_reference(item, value_scope))
+                    .collect::<Vec<_>>();
+                let mut values = BTreeMap::new();
 
-            for (name, field) in quarterly_metric_fields(scope) {
-                let mut reasons = period_reasons.clone();
-                let current_value = match (current_disclosure, field) {
-                    (Some(disclosure), Some(field)) => disclosure.numeric_field(field)?,
-                    (_, None) => None,
-                    _ => None,
-                };
-                let prior_value = match (prior_disclosure, field) {
-                    (Some(disclosure), Some(field)) if quarter != output::FiscalQuarter::Q1 => {
-                        disclosure.numeric_field(field)?
-                    }
-                    _ => None,
-                };
-                if field.is_none() {
-                    if !reasons.contains(&output::ScoreReasonCode::UnknownAccountingScope) {
-                        reasons.push(output::ScoreReasonCode::UnknownAccountingScope);
-                    }
-                } else if (current_disclosure.is_some() && current_value.is_none())
-                    || (prior_disclosure.is_some() && prior_value.is_none())
-                {
-                    reasons.push(output::ScoreReasonCode::MissingValue);
-                }
-                let result = if reasons.is_empty() {
-                    match (current_value, prior_value) {
-                        (Some(current), None) if quarter == output::FiscalQuarter::Q1 => {
-                            Some(current)
-                        }
-                        (Some(current), Some(prior)) => validate_value(current - prior),
+                for (name, field) in quarterly_metric_fields(scope, value_scope) {
+                    let mut reasons = period_reasons.clone();
+                    let current_value = match (current_disclosure, field) {
+                        (Some(disclosure), Some(field)) => disclosure.numeric_field(field)?,
+                        (_, None) => None,
                         _ => None,
+                    };
+                    let prior_value = match (prior_disclosure, field) {
+                        (Some(disclosure), Some(field)) if quarter != output::FiscalQuarter::Q1 => {
+                            disclosure.numeric_field(field)?
+                        }
+                        _ => None,
+                    };
+                    if field.is_none() {
+                        if !reasons.contains(&output::ScoreReasonCode::UnknownAccountingScope) {
+                            reasons.push(output::ScoreReasonCode::UnknownAccountingScope);
+                        }
+                    } else if (current_disclosure.is_some() && current_value.is_none())
+                        || (prior_disclosure.is_some() && prior_value.is_none())
+                    {
+                        reasons.push(output::ScoreReasonCode::MissingValue);
                     }
-                } else {
-                    None
-                };
-                if reasons.is_empty() && result.is_none() {
-                    reasons.push(output::ScoreReasonCode::InvalidValue);
+                    let result = if reasons.is_empty() {
+                        match (current_value, prior_value) {
+                            (Some(current), None) if quarter == output::FiscalQuarter::Q1 => {
+                                Some(current)
+                            }
+                            (Some(current), Some(prior)) => validate_value(current - prior),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if reasons.is_empty() && result.is_none() {
+                        reasons.push(output::ScoreReasonCode::InvalidValue);
+                    }
+                    let mut source_disclosures = current_sources.clone();
+                    for source in &prior_sources {
+                        push_source(&mut source_disclosures, source.clone());
+                    }
+                    values.insert(
+                        name.to_owned(),
+                        output::SingleQuarterValue {
+                            current_cumulative_input: current_value,
+                            prior_cumulative_input: prior_value,
+                            result,
+                            source_disclosures,
+                            reasons,
+                        },
+                    );
                 }
-                let mut source_disclosures = current_sources.clone();
-                for source in &prior_sources {
-                    push_source(&mut source_disclosures, source.clone());
-                }
-                values.insert(
-                    name.to_owned(),
-                    output::SingleQuarterValue {
-                        current_cumulative_input: current_value,
-                        prior_cumulative_input: prior_value,
-                        result,
-                        source_disclosures,
-                        reasons,
-                    },
-                );
-            }
 
-            actuals.push(output::SingleQuarterActual {
-                fiscal_year_start: Some(fiscal_year_start),
-                fiscal_year_end: Some(fiscal_year_end),
-                quarter,
-                period_start: actual_period_start,
-                period_end: current_period_end,
-                accounting_scope: scope,
-                document_basis: Some(document_basis.clone()),
-                values,
-            });
+                actuals.push(output::SingleQuarterActual {
+                    fiscal_year_start: Some(fiscal_year_start),
+                    fiscal_year_end: Some(fiscal_year_end),
+                    quarter,
+                    period_start: actual_period_start,
+                    period_end: current_period_end,
+                    accounting_scope: value_scope,
+                    document_basis: Some(document_basis.clone()),
+                    values,
+                });
+            }
         }
     }
 
@@ -309,17 +311,37 @@ fn latest_disclosures<'a>(disclosures: &[&'a FinancialDisclosure]) -> Vec<&'a Fi
         .collect()
 }
 
-fn quarterly_metric_fields(scope: AccountingScope) -> [(&'static str, Option<&'static str>); 4] {
-    let operating_profit = match scope {
-        AccountingScope::Consolidated => Some("OP"),
-        AccountingScope::NonConsolidated => Some("NCOP"),
-        AccountingScope::Unknown => None,
+fn quarterly_value_scopes(document_scope: AccountingScope) -> &'static [AccountingScope] {
+    match document_scope {
+        AccountingScope::Consolidated => &[
+            AccountingScope::Consolidated,
+            AccountingScope::NonConsolidated,
+        ],
+        AccountingScope::NonConsolidated => &[AccountingScope::NonConsolidated],
+        AccountingScope::Unknown => &[AccountingScope::Unknown],
+    }
+}
+
+fn quarterly_metric_fields(
+    document_scope: AccountingScope,
+    value_scope: AccountingScope,
+) -> [(&'static str, Option<&'static str>); 4] {
+    // NC-less actuals follow the statement's scope, unlike forecast-revision fields.
+    let fields = match (document_scope, value_scope) {
+        (AccountingScope::Consolidated, AccountingScope::Consolidated)
+        | (AccountingScope::NonConsolidated, AccountingScope::NonConsolidated) => {
+            [Some("Sales"), Some("OP"), Some("OdP"), Some("NP")]
+        }
+        (AccountingScope::Consolidated, AccountingScope::NonConsolidated) => {
+            [Some("NCSales"), Some("NCOP"), Some("NCOdP"), Some("NCNP")]
+        }
+        _ => [None; 4],
     };
     [
-        ("sales", Some("Sales")),
-        ("operating_profit", operating_profit),
-        ("ordinary_profit", Some("OdP")),
-        ("net_income", Some("NP")),
+        ("sales", fields[0]),
+        ("operating_profit", fields[1]),
+        ("ordinary_profit", fields[2]),
+        ("net_income", fields[3]),
     ]
 }
 
@@ -328,33 +350,38 @@ fn undetermined_quarter(
     quarter: output::FiscalQuarter,
     document_basis: Option<String>,
     reason: output::ScoreReasonCode,
-) -> output::SingleQuarterActual {
-    let source = disclosure_reference(disclosure, disclosure.accounting_scope);
-    let values = quarterly_metric_fields(disclosure.accounting_scope)
-        .into_iter()
-        .map(|(name, _)| {
-            (
-                name.to_owned(),
-                output::SingleQuarterValue {
-                    current_cumulative_input: None,
-                    prior_cumulative_input: None,
-                    result: None,
-                    source_disclosures: vec![source.clone()],
-                    reasons: vec![reason.clone()],
-                },
-            )
+) -> Vec<output::SingleQuarterActual> {
+    quarterly_value_scopes(disclosure.accounting_scope)
+        .iter()
+        .map(|&value_scope| {
+            let source = disclosure_reference(disclosure, value_scope);
+            let values = quarterly_metric_fields(disclosure.accounting_scope, value_scope)
+                .into_iter()
+                .map(|(name, _)| {
+                    (
+                        name.to_owned(),
+                        output::SingleQuarterValue {
+                            current_cumulative_input: None,
+                            prior_cumulative_input: None,
+                            result: None,
+                            source_disclosures: vec![source.clone()],
+                            reasons: vec![reason.clone()],
+                        },
+                    )
+                })
+                .collect();
+            output::SingleQuarterActual {
+                fiscal_year_start: disclosure.current_fiscal_year_start,
+                fiscal_year_end: disclosure.current_fiscal_year_end,
+                quarter,
+                period_start: None,
+                period_end: disclosure.current_period_end,
+                accounting_scope: value_scope,
+                document_basis: document_basis.clone(),
+                values,
+            }
         })
-        .collect();
-    output::SingleQuarterActual {
-        fiscal_year_start: disclosure.current_fiscal_year_start,
-        fiscal_year_end: disclosure.current_fiscal_year_end,
-        quarter,
-        period_start: None,
-        period_end: disclosure.current_period_end,
-        accounting_scope: disclosure.accounting_scope,
-        document_basis,
-        values,
-    }
+        .collect()
 }
 
 fn evaluate(
@@ -2427,6 +2454,10 @@ mod tests {
         let references = disclosures.iter().collect::<Vec<_>>();
 
         let actuals = super::derive_single_quarter_actuals(&references).unwrap();
+        let actuals = actuals
+            .iter()
+            .filter(|actual| actual.accounting_scope == AccountingScope::Consolidated)
+            .collect::<Vec<_>>();
 
         assert_eq!(actuals.len(), 4);
         assert_eq!(actuals[0].quarter, FiscalQuarter::Q1);
@@ -2486,17 +2517,15 @@ mod tests {
 
         let actuals = super::derive_single_quarter_actuals(&references).unwrap();
 
-        assert!(actuals[0].values["sales"].result.is_none());
-        assert!(
-            actuals[0].values["sales"]
-                .reasons
-                .contains(&ScoreReasonCode::AmbiguousDisclosure)
-        );
-        assert!(
-            actuals[1].values["sales"]
-                .reasons
-                .contains(&ScoreReasonCode::AmbiguousDisclosure)
-        );
+        assert_eq!(actuals.len(), 4);
+        for actual in actuals {
+            assert!(actual.values["sales"].result.is_none());
+            assert!(
+                actual.values["sales"]
+                    .reasons
+                    .contains(&ScoreReasonCode::AmbiguousDisclosure)
+            );
+        }
     }
 
     #[test]
@@ -2509,19 +2538,415 @@ mod tests {
             Some("1Q"),
             Some(("2025-04-01", "2026-03-31")),
             Some(("2025-04-01", "2025-06-30")),
-            &[("OP", "4"), ("NCOP", "5")],
+            &[
+                ("Sales", "1"),
+                ("OP", "4"),
+                ("OdP", "3"),
+                ("NP", "2"),
+                ("NCSales", "6"),
+                ("NCOP", "5"),
+                ("NCOdP", "7"),
+                ("NCNP", "8"),
+            ],
         );
         disclosure.accounting_scope = AccountingScope::Unknown;
         let actuals = super::derive_single_quarter_actuals(&[&disclosure]).unwrap();
-        let operating_profit = &actuals[0].values["operating_profit"];
+        assert_eq!(actuals.len(), 1);
+        for value in actuals[0].values.values() {
+            assert_eq!(value.current_cumulative_input, None);
+            assert_eq!(value.result, None);
+            assert!(
+                value
+                    .reasons
+                    .contains(&ScoreReasonCode::UnknownAccountingScope)
+            );
+        }
+    }
 
-        assert_eq!(operating_profit.current_cumulative_input, None);
-        assert_eq!(operating_profit.result, None);
-        assert!(
-            operating_profit
-                .reasons
-                .contains(&ScoreReasonCode::UnknownAccountingScope)
+    fn quarterly_disclosure(
+        scope: AccountingScope,
+        quarter: usize,
+        values: &[(&str, &str)],
+    ) -> FinancialDisclosure {
+        let (period_type, period_end, disclosed_date) = [
+            ("1Q", "2025-06-30", "2025-08-07"),
+            ("2Q", "2025-09-30", "2025-11-05"),
+            ("3Q", "2025-12-31", "2026-02-06"),
+            ("FY", "2026-03-31", "2026-05-08"),
+        ][quarter];
+        let scope_name = match scope {
+            AccountingScope::Consolidated => "Consolidated",
+            AccountingScope::NonConsolidated => "NonConsolidated",
+            AccountingScope::Unknown => "Unknown",
+        };
+        let mut disclosure = make_disclosure(
+            Some(disclosed_date),
+            Some("15:30:00"),
+            &quarter.to_string(),
+            &format!("{period_type}FinancialStatements_{scope_name}_JP"),
+            Some(period_type),
+            Some(("2025-04-01", "2026-03-31")),
+            Some(("2025-04-01", period_end)),
+            values,
         );
+        disclosure.accounting_scope = scope;
+        disclosure
+    }
+
+    #[test]
+    fn quarterly_actuals_map_all_metrics_by_document_and_value_scope() {
+        for document_scope in [
+            AccountingScope::Consolidated,
+            AccountingScope::NonConsolidated,
+        ] {
+            let disclosures = (0..4)
+                .map(|quarter| {
+                    let main = ["59000000", "0", "-10000000", "20000000"][quarter];
+                    let individual = ["10", "-5", "0", "8"][quarter];
+                    quarterly_disclosure(
+                        document_scope,
+                        quarter,
+                        &[
+                            ("Sales", main),
+                            ("OP", main),
+                            ("OdP", main),
+                            ("NP", main),
+                            ("NCSales", individual),
+                            ("NCOP", individual),
+                            ("NCOdP", individual),
+                            ("NCNP", individual),
+                        ],
+                    )
+                })
+                .collect::<Vec<_>>();
+            let actuals =
+                super::derive_single_quarter_actuals(&disclosures.iter().collect::<Vec<_>>())
+                    .unwrap();
+            let scopes = super::quarterly_value_scopes(document_scope);
+            assert_eq!(actuals.len(), 4 * scopes.len());
+            for &value_scope in scopes {
+                let series = actuals
+                    .iter()
+                    .filter(|actual| actual.accounting_scope == value_scope)
+                    .collect::<Vec<_>>();
+                let cumulative = if document_scope == AccountingScope::Consolidated
+                    && value_scope == AccountingScope::NonConsolidated
+                {
+                    [10.0, -5.0, 0.0, 8.0]
+                } else {
+                    [59_000_000.0, 0.0, -10_000_000.0, 20_000_000.0]
+                };
+                for (quarter, actual) in series.iter().enumerate() {
+                    let prior = quarter.checked_sub(1).map(|index| cumulative[index]);
+                    for value in actual.values.values() {
+                        assert_eq!(value.current_cumulative_input, Some(cumulative[quarter]));
+                        assert_eq!(value.prior_cumulative_input, prior);
+                        assert_eq!(
+                            value.result,
+                            Some(cumulative[quarter] - prior.unwrap_or(0.0))
+                        );
+                        assert!(value.reasons.is_empty());
+                        assert_eq!(
+                            value.source_disclosures.len(),
+                            if quarter == 0 { 1 } else { 2 }
+                        );
+                        for source in &value.source_disclosures {
+                            assert_eq!(source.document_scope, document_scope);
+                            assert_eq!(source.value_scope, value_scope);
+                        }
+                    }
+                }
+                assert_eq!(series[3].quarter, FiscalQuarter::Q4);
+                assert_eq!(
+                    series[3].values["sales"].current_cumulative_input,
+                    Some(cumulative[3])
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn non_consolidated_77740_zero_op_survives_public_json() {
+        let mut data = build_ok_data();
+        data.code = "77740".to_owned();
+        data.target_date = date("2025-11-05");
+        data.financial_disclosures = ["59000000", "0"]
+            .iter()
+            .enumerate()
+            .map(|(quarter, value)| {
+                let mut disclosure = quarterly_disclosure(
+                    AccountingScope::NonConsolidated,
+                    quarter,
+                    &[("OP", value), ("NCOP", "")],
+                );
+                disclosure.code = data.code.clone();
+                disclosure
+            })
+            .collect();
+        let result = ScoreStock::new()
+            .handle(build_input(data, ValueScorePolicy::standard()))
+            .await
+            .unwrap();
+        let serialized = serde_json::to_value(&result).unwrap();
+        let decoded: crate::presenter::presenters::score_stock::output::ScoreStock =
+            serde_json::from_value(serialized.clone()).unwrap();
+        assert_eq!(decoded.quarterly_actuals, result.quarterly_actuals);
+        let quarters = &serialized["quarterly_actuals"];
+        assert_eq!(quarters.as_array().unwrap().len(), 2);
+        assert_eq!(
+            quarters[0]["values"]["operating_profit"]["result"],
+            59_000_000.0
+        );
+        let q2 = &quarters[1];
+        assert_eq!(q2["accounting_scope"], "non_consolidated");
+        assert_eq!(
+            q2["values"]["operating_profit"]["current_cumulative_input"],
+            0.0
+        );
+        assert_eq!(
+            q2["values"]["operating_profit"]["prior_cumulative_input"],
+            59_000_000.0
+        );
+        assert_eq!(q2["values"]["operating_profit"]["result"], -59_000_000.0);
+    }
+
+    #[test]
+    fn quarterly_missing_values_never_fall_back_to_other_fields_or_older_reports() {
+        for (document_scope, value_scope, fields) in [
+            (
+                AccountingScope::Consolidated,
+                AccountingScope::Consolidated,
+                ["Sales", "OP", "OdP", "NP"],
+            ),
+            (
+                AccountingScope::Consolidated,
+                AccountingScope::NonConsolidated,
+                ["NCSales", "NCOP", "NCOdP", "NCNP"],
+            ),
+            (
+                AccountingScope::NonConsolidated,
+                AccountingScope::NonConsolidated,
+                ["Sales", "OP", "OdP", "NP"],
+            ),
+        ] {
+            for missing in [Some(Some("".to_owned())), Some(None), None] {
+                for missing_quarter in [0, 1] {
+                    let values = [
+                        ("Sales", "40"),
+                        ("OP", "40"),
+                        ("OdP", "40"),
+                        ("NP", "40"),
+                        ("NCSales", "20"),
+                        ("NCOP", "20"),
+                        ("NCOdP", "20"),
+                        ("NCNP", "20"),
+                    ];
+                    let first = quarterly_disclosure(document_scope, 0, &values);
+                    let second = quarterly_disclosure(document_scope, 1, &values);
+                    let mut correction = [first.clone(), second.clone()][missing_quarter].clone();
+                    correction.disclosed_time = Some("15:30:01".parse().unwrap());
+                    correction.disclosure_number = "correction".to_owned();
+                    for field in fields {
+                        match &missing {
+                            Some(value) => {
+                                correction
+                                    .source_fields
+                                    .insert(field.to_owned(), value.clone());
+                            }
+                            None => {
+                                correction.source_fields.remove(field);
+                            }
+                        }
+                    }
+                    let actuals =
+                        super::derive_single_quarter_actuals(&[&first, &second, &correction])
+                            .unwrap();
+                    let q2 = actuals
+                        .iter()
+                        .find(|actual| {
+                            actual.quarter == FiscalQuarter::Q2
+                                && actual.accounting_scope == value_scope
+                        })
+                        .unwrap();
+                    if document_scope == AccountingScope::Consolidated {
+                        let other_scope = actuals
+                            .iter()
+                            .find(|actual| {
+                                actual.quarter == FiscalQuarter::Q2
+                                    && actual.accounting_scope != value_scope
+                            })
+                            .unwrap();
+                        assert!(other_scope.values.values().all(|value| {
+                            value.result == Some(0.0) && value.reasons.is_empty()
+                        }));
+                    }
+                    for value in q2.values.values() {
+                        assert_eq!(value.result, None);
+                        assert!(value.reasons.contains(&ScoreReasonCode::MissingValue));
+                        if missing_quarter == 0 {
+                            assert_eq!(value.prior_cumulative_input, None);
+                            assert!(value.current_cumulative_input.is_some());
+                        } else {
+                            assert_eq!(value.current_cumulative_input, None);
+                            assert!(value.prior_cumulative_input.is_some());
+                        }
+                        assert!(
+                            value
+                                .source_disclosures
+                                .iter()
+                                .any(|source| source.disclosure_number == "correction")
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn quarterly_corrections_use_inclusive_cutoff_and_preserve_time_order() {
+        for scope in [
+            AccountingScope::Consolidated,
+            AccountingScope::NonConsolidated,
+        ] {
+            let first = quarterly_disclosure(scope, 0, &[("OP", "59"), ("NCOP", "10")]);
+            let second = quarterly_disclosure(scope, 1, &[("OP", "0"), ("NCOP", "0")]);
+            let mut first_correction = first.clone();
+            first_correction.disclosed_date = second.disclosed_date;
+            first_correction.disclosed_time = Some("15:29:59".parse().unwrap());
+            first_correction.disclosure_number = "prior-correction".to_owned();
+            first_correction
+                .source_fields
+                .insert("OP".to_owned(), Some("60".to_owned()));
+            first_correction
+                .source_fields
+                .insert("NCOP".to_owned(), Some("11".to_owned()));
+            let mut second_correction = second.clone();
+            second_correction.disclosed_time = Some("15:30:01".parse().unwrap());
+            second_correction.disclosure_number = "current-correction".to_owned();
+            second_correction
+                .source_fields
+                .insert("OP".to_owned(), Some("-5".to_owned()));
+            second_correction
+                .source_fields
+                .insert("NCOP".to_owned(), Some("-2".to_owned()));
+            let disclosures = [first, second, first_correction, second_correction];
+            for (cutoff, current, individual) in
+                [("2025-11-05", 0.0, 0.0), ("2025-11-06", -5.0, -2.0)]
+            {
+                let eligible =
+                    super::disclosures_as_of(&disclosures, super::analysis_cutoff(date(cutoff)));
+                let actuals = super::derive_single_quarter_actuals(&eligible).unwrap();
+                for actual in actuals
+                    .iter()
+                    .filter(|actual| actual.quarter == FiscalQuarter::Q2)
+                {
+                    let is_nc = scope == AccountingScope::Consolidated
+                        && actual.accounting_scope == AccountingScope::NonConsolidated;
+                    let (current, prior) = if is_nc {
+                        (individual, 11.0)
+                    } else {
+                        (current, 60.0)
+                    };
+                    let value = &actual.values["operating_profit"];
+                    assert_eq!(value.current_cumulative_input, Some(current));
+                    assert_eq!(value.prior_cumulative_input, Some(prior));
+                    assert_eq!(value.result, Some(current - prior));
+                    assert_eq!(
+                        value.source_disclosures[1].disclosure_number,
+                        "prior-correction"
+                    );
+                    assert_eq!(
+                        value.source_disclosures[0].disclosure_number,
+                        if cutoff == "2025-11-05" {
+                            "1"
+                        } else {
+                            "current-correction"
+                        }
+                    );
+                }
+            }
+            let mut late_prior = disclosures[2].clone();
+            late_prior.disclosed_time = Some("15:30:02".parse().unwrap());
+            let actuals =
+                super::derive_single_quarter_actuals(&[&late_prior, &disclosures[1]]).unwrap();
+            for actual in actuals
+                .iter()
+                .filter(|actual| actual.quarter == FiscalQuarter::Q2)
+            {
+                assert_eq!(actual.values["operating_profit"].result, None);
+                assert!(
+                    actual.values["operating_profit"]
+                        .reasons
+                        .contains(&ScoreReasonCode::IncompatibleFiscalPeriods)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn quarterly_actuals_do_not_mix_document_scopes_or_bases() {
+        let first = quarterly_disclosure(
+            AccountingScope::Consolidated,
+            0,
+            &[("OP", "100"), ("NCOP", "59")],
+        );
+        let second = quarterly_disclosure(
+            AccountingScope::NonConsolidated,
+            1,
+            &[("OP", "0"), ("NCOP", "999")],
+        );
+        let mut other_basis = second.clone();
+        other_basis.document_type = "2QFinancialStatements_Consolidated_IFRS".to_owned();
+        other_basis.accounting_scope = AccountingScope::Consolidated;
+        for current in [&second, &other_basis] {
+            let actuals = super::derive_single_quarter_actuals(&[&first, current]).unwrap();
+            for actual in actuals
+                .iter()
+                .filter(|actual| actual.quarter == FiscalQuarter::Q2)
+            {
+                assert_eq!(actual.values["operating_profit"].result, None);
+                assert!(
+                    actual.values["operating_profit"]
+                        .reasons
+                        .contains(&ScoreReasonCode::NoPriorQuarter)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn undetermined_quarters_keep_both_value_scopes_and_document_provenance() {
+        let original = quarterly_disclosure(AccountingScope::Consolidated, 0, &[("OP", "1")]);
+        for reason in [
+            ScoreReasonCode::UnknownFiscalPeriod,
+            ScoreReasonCode::IncompatibleFiscalPeriods,
+            ScoreReasonCode::IncompatibleDisclosureBasis,
+        ] {
+            let mut disclosure = original.clone();
+            match reason {
+                ScoreReasonCode::UnknownFiscalPeriod => disclosure.current_period_start = None,
+                ScoreReasonCode::IncompatibleFiscalPeriods => {
+                    disclosure.current_period_start = Some(date("2025-04-02"))
+                }
+                _ => disclosure.document_type = "FYFinancialStatements_Consolidated_JP".to_owned(),
+            }
+            let actuals = super::derive_single_quarter_actuals(&[&disclosure]).unwrap();
+            assert_eq!(actuals.len(), 2);
+            for actual in &actuals {
+                for value in actual.values.values() {
+                    assert_eq!(value.result, None);
+                    assert!(value.reasons.contains(&reason));
+                    assert_eq!(
+                        value.source_disclosures[0].document_scope,
+                        AccountingScope::Consolidated
+                    );
+                    assert_eq!(
+                        value.source_disclosures[0].value_scope,
+                        actual.accounting_scope
+                    );
+                }
+            }
+        }
     }
 
     #[test]
