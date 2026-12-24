@@ -58,6 +58,7 @@ impl TryFrom<Structure> for model::RowStock {
             adj_close: Some(adj_close),
             volume: Some(volume),
             adj_volume: Some(adj_volume),
+            adj_factor: None,
         };
         model::Stock::try_from(row)?;
         Ok(row)

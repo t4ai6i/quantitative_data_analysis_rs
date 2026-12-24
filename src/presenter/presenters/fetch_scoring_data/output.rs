@@ -12,6 +12,12 @@ pub struct FetchScoringData {
     pub history_error: Option<String>,
     pub company: Option<FetchCompany>,
     pub price: Option<FetchPrice>,
+    /// Window of daily bars scanned for `price_adjustments`; `None` when it could not be verified.
+    #[serde(default)]
+    pub price_range: Option<FetchPriceRange>,
+    /// Ex-rights days (`AdjFactor != 1`) found in `price_range`, i.e. splits and reverse splits.
+    #[serde(default)]
+    pub price_adjustments: Vec<FetchPriceAdjustment>,
     pub latest_statement: Option<FetchLatestStatement>,
     pub full_year_sales: Vec<FetchFullYearSales>,
     pub financial_disclosures: Vec<FinancialDisclosure>,
@@ -50,6 +56,18 @@ pub struct FetchPrice {
     pub date: Option<NaiveDate>,
     pub close: Option<f64>,
     pub adj_close: Option<f64>,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchPriceRange {
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FetchPriceAdjustment {
+    pub date: NaiveDate,
+    pub adj_factor: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

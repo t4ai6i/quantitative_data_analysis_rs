@@ -1,16 +1,47 @@
 use crate::domain::models::stock::model;
+use crate::domain::repositories::stock::error::StockFetchError;
 use crate::domain::repositories::stock::queries::get_stocks_by_date::Query;
 use crate::domain::repositories::stock::{queries, repository};
 use crate::infrastructure::jquants_api::JQuantsAPI;
+use crate::infrastructure::repositories::statement::jquants_api::collect_pages;
 use crate::infrastructure::repositories::stock::structures::jquants_api::Response;
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::NaiveDate;
-use query_string_builder::{QueryString, QueryStringOwned};
+use query_string_builder::QueryString;
 use rayon::prelude::*;
 use reqwest::Client;
+use serde_json::Value;
 
 const EQUITIES_BARS_DAILY_URL: &str = "https://api.jquants.com/v2/equities/bars/daily";
+
+fn to_row_stocks(values: &[Value]) -> Vec<model::RowStock> {
+    values
+        .par_iter()
+        .map(|value| From::from(Response(value)))
+        .collect()
+}
+
+// J-Quants reports a range before the plan's coverage as HTTP 400 with this message.
+fn classify_http_error(status: u16, message: String) -> StockFetchError {
+    match status {
+        429 => StockFetchError::RateLimited,
+        400 if message.contains("subscription covers") => {
+            StockFetchError::OutOfCoverage { message }
+        }
+        status => StockFetchError::Http { status, message },
+    }
+}
+
+async fn get_json(client: &Client, api_key: &str, url: String) -> Result<Value> {
+    let response = client.get(url).header("x-api-key", api_key).send().await?;
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response.json().await?);
+    }
+    let message = response.text().await.unwrap_or_default();
+    Err(classify_http_error(status.as_u16(), message).into())
+}
 
 fn build_daily_bars_query(
     code: Option<&str>,
@@ -51,48 +82,33 @@ impl repository::Stock for JQuantsAPI {
         &self,
         query: &queries::get_stock::Query<'a>,
     ) -> Result<model::RowStock> {
-        let target_date = query.target_date.to_string();
-        let qs = QueryStringOwned::new()
-            .with("code", query.code.unwrap_or(""))
-            .with("from", target_date.as_str())
-            .with("to", target_date.as_str());
-        let daily_quotes_url = format!("{EQUITIES_BARS_DAILY_URL}{qs}");
-        let response = Client::new()
-            .get(daily_quotes_url)
-            .header("x-api-key", self.api_key.to_string())
-            .send()
+        let code = query.code.unwrap_or("");
+        let rows = self
+            .fetch_daily_bars(
+                Some(code),
+                None,
+                Some(query.target_date),
+                Some(query.target_date),
+                None,
+            )
             .await?;
-        let response = response.json::<serde_json::Value>().await?;
-        let value = response["data"]
-            .get(0)
-            .with_context(|| format!("Not found stock. code = {}", query.code.unwrap_or("")))?;
-        Ok(From::from(Response(value)))
+        rows.into_iter()
+            .next()
+            .with_context(|| format!("Not found stock. code = {code}"))
     }
 
     async fn get_vec_row_stock<'a>(
         &self,
         query: &queries::get_stocks::Query<'a>,
     ) -> Result<Vec<model::RowStock>> {
-        let from = query.start_date.unwrap_or_default().to_string();
-        let to = query.end_date.unwrap_or_default().to_string();
-        let qs = QueryStringOwned::new()
-            .with("code", query.code.unwrap_or(""))
-            .with("from", from.as_str())
-            .with("to", to.as_str());
-        let daily_quotes_url = format!("{EQUITIES_BARS_DAILY_URL}{qs}");
-        let response = Client::new()
-            .get(daily_quotes_url)
-            .header("x-api-key", self.api_key.to_string())
-            .send()
-            .await?;
-        let response = &mut response.json::<serde_json::Value>().await?;
-        let vec_row_stock: Vec<model::RowStock> = response["data"]
-            .as_array()
-            .with_context(|| format!("data is empty. code = {}", query.code.unwrap_or("")))?
-            .par_iter()
-            .map(|value| From::from(Response(value)))
-            .collect();
-        Ok(vec_row_stock)
+        self.fetch_daily_bars(
+            Some(query.code.unwrap_or("")),
+            None,
+            Some(query.start_date.unwrap_or_default()),
+            Some(query.end_date.unwrap_or_default()),
+            None,
+        )
+        .await
     }
 
     async fn get_vec_row_stock_by_date(&self, query: &Query) -> Result<Vec<model::RowStock>> {
@@ -154,47 +170,33 @@ impl JQuantsAPI {
         to: Option<NaiveDate>,
         target_date: Option<NaiveDate>,
     ) -> Result<Vec<model::RowStock>> {
-        let mut rows = Vec::new();
-        let mut pagination_key: Option<String> = None;
-
-        loop {
-            let qs = build_daily_bars_query(code, date, from, to, pagination_key.as_deref());
-            let daily_quotes_url = format!("{EQUITIES_BARS_DAILY_URL}{qs}");
-            let response = Client::new()
-                .get(daily_quotes_url)
-                .header("x-api-key", self.api_key.to_string())
-                .send()
-                .await?;
-            let response = response.json::<serde_json::Value>().await?;
-            let Some(page_rows) = response["data"].as_array() else {
-                bail!(
-                    "response[data] in response not found. code = {}, target_date = {}, from = {:?}, to = {:?}",
-                    code.unwrap_or(""),
-                    target_date
-                        .or(date)
-                        .map(|date| date.to_string())
-                        .unwrap_or_default(),
-                    from,
-                    to
-                );
-            };
-
-            let page_rows: Vec<model::RowStock> = page_rows
-                .par_iter()
-                .map(|value| From::from(Response(value)))
-                .collect();
-            rows.extend(page_rows);
-
-            pagination_key = response["pagination_key"]
-                .as_str()
-                .filter(|value| !value.is_empty())
-                .map(ToOwned::to_owned);
-            if pagination_key.is_none() {
-                break;
+        let client = Client::new();
+        let pages = collect_pages(|pagination_key| {
+            let client = &client;
+            async move {
+                let qs = build_daily_bars_query(code, date, from, to, pagination_key.as_deref());
+                get_json(
+                    client,
+                    &self.api_key,
+                    format!("{EQUITIES_BARS_DAILY_URL}{qs}"),
+                )
+                .await
             }
-        }
-
-        Ok(rows)
+        })
+        .await
+        .with_context(|| {
+            format!(
+                "failed to fetch daily bars. code = {}, target_date = {}, from = {:?}, to = {:?}",
+                code.unwrap_or(""),
+                target_date
+                    .or(date)
+                    .map(|date| date.to_string())
+                    .unwrap_or_default(),
+                from,
+                to
+            )
+        })?;
+        Ok(to_row_stocks(&pages))
     }
 }
 
@@ -207,6 +209,55 @@ mod tests {
     use crate::shared::jquants_api::setup::Setup;
     use chrono::NaiveDate;
     use pretty_assertions::assert_eq;
+    use serde_json::json;
+
+    use super::{classify_http_error, collect_pages, to_row_stocks};
+    use crate::domain::repositories::stock::error::StockFetchError;
+
+    #[tokio::test]
+    async fn rows_from_every_page_keep_their_adjustment_factor() {
+        let pages = collect_pages(|key| async move {
+            Ok(match key.as_deref() {
+                None => json!({
+                    "data": [{"Date": "2026-11-26", "AdjFactor": 1.0}],
+                    "pagination_key": "next"
+                }),
+                Some("next") => json!({"data": [{"Date": "2026-11-27", "AdjFactor": 0.3333}]}),
+                Some(other) => panic!("unexpected key {other}"),
+            })
+        })
+        .await
+        .unwrap();
+        let rows = to_row_stocks(&pages);
+        assert_eq!(
+            rows.iter().map(|row| row.adj_factor).collect::<Vec<_>>(),
+            [Some(1.0), Some(0.3333)]
+        );
+    }
+
+    #[test]
+    fn http_errors_are_reported_without_being_mistaken_for_empty_data() {
+        let coverage = "Your subscription covers the following dates: 2021-12-23 ~ .";
+        assert_eq!(
+            classify_http_error(429, String::new()),
+            StockFetchError::RateLimited
+        );
+        assert_eq!(
+            classify_http_error(400, coverage.into()),
+            StockFetchError::OutOfCoverage {
+                message: coverage.into()
+            }
+        );
+        for (status, message) in [(400, "bad request"), (500, "Unexpected error.")] {
+            assert_eq!(
+                classify_http_error(status, message.into()),
+                StockFetchError::Http {
+                    status,
+                    message: message.into()
+                }
+            );
+        }
+    }
 
     #[tokio::test]
     #[ignore = "requires JQUANTS_API_KEY and live J-Quants API"]
@@ -231,6 +282,7 @@ mod tests {
             adj_high: Some(3462.5),
             adj_low: Some(3373.0),
             adj_volume: Some(7462400.0),
+            adj_factor: Some(1.0),
         };
         assert_eq!(actual, expected);
         Ok(())

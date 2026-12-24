@@ -57,6 +57,10 @@ pub enum ScoreReasonCode {
     NoPriorQuarter,
     IncompatibleFiscalPeriods,
     IncompatibleDisclosureBasis,
+    /// A split or reverse split took effect after the disclosure the metric relies on.
+    CorporateActionAfterDisclosure,
+    /// Whether a split or reverse split followed the disclosure could not be confirmed.
+    CorporateActionUnverifiable,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

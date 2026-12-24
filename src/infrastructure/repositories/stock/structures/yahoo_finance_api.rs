@@ -25,6 +25,7 @@ impl From<Response<'_>> for model::RowStock {
             adj_close: Some(quote.close),
             volume: Some(quote.volume),
             adj_volume: quote.volume.to_f64(),
+            adj_factor: None,
         }
     }
 }

@@ -15,6 +15,8 @@ pub struct RowStock {
     pub adj_close: Option<f64>,
     pub volume: Option<u64>,
     pub adj_volume: Option<f64>,
+    /// Ex-rights-day adjustment factor (1:2 split is 0.5); `None` when the source has none.
+    pub adj_factor: Option<f64>,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]
@@ -62,6 +64,7 @@ impl TryFrom<RowStock> for Stock {
             adj_close,
             volume,
             adj_volume,
+            adj_factor: _,
         } = value;
         let stock = Self {
             date: date.ok_or_else(|| anyhow::anyhow!("date is None"))?,
