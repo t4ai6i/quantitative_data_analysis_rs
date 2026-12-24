@@ -90,6 +90,7 @@ mod tests {
             adj_close: Some(1559.5),
             volume: Some(1571300),
             adj_volume: Some(3142600.0),
+            adj_factor: None,
         };
         assert_eq!(actual, expected,);
         let all = csv::Structure::process_tabular_data(CSV, true)?;

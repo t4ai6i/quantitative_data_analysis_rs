@@ -12,7 +12,7 @@ use std::future::Future;
 
 const FINS_SUMMARY_URL: &str = "https://api.jquants.com/v2/fins/summary";
 
-async fn collect_pages<F, Fut>(mut fetch_page: F) -> Result<Vec<Value>>
+pub(crate) async fn collect_pages<F, Fut>(mut fetch_page: F) -> Result<Vec<Value>>
 where
     F: FnMut(Option<String>) -> Fut,
     Fut: Future<Output = Result<Value>>,

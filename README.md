@@ -210,6 +210,16 @@ regeneration and deployment of that input must be handled separately.
 inputs retain their individual audit reasons and the top-level score remains
 absent unless all required score metrics are determined.
 
+PER, PBR and dividend yield divide the unadjusted `close` by disclosure-time
+EPS/BPS/DivAnn. `FetchScoringData` fetches about 24 months of daily bars in one
+request and records `price_range` and `price_adjustments` (days with
+`AdjFactor != 1`). If a split/reverse split falls after the disclosure date and
+on or before the target date, the metric is null with
+`corporate_action_after_disclosure`; when it cannot be checked (no
+`price_range`, or the disclosure predates it) it is null with
+`corporate_action_unverifiable`. No share-count conversion is applied. JSON
+fetched before 0.45.0 lacks these fields and must be re-fetched to get price
+metrics.
 ```rust,ignore
 use chrono::Utc;
 use quantitative_data_analysis_rs::domain::models::scoring::model::ValueScorePolicy;

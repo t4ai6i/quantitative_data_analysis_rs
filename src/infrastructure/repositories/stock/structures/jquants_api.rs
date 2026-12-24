@@ -24,6 +24,7 @@ impl From<Response<'_>> for model::RowStock {
             .filter(|volume| volume.is_finite() && *volume >= 0.0 && volume.fract() == 0.0)
             .and_then(|volume| volume.to_u64());
         let adj_volume = value["AdjVo"].as_f64();
+        let adj_factor = value["AdjFactor"].as_f64();
         model::RowStock {
             date,
             open,
@@ -36,6 +37,7 @@ impl From<Response<'_>> for model::RowStock {
             adj_close,
             volume,
             adj_volume,
+            adj_factor,
         }
     }
 }
@@ -64,9 +66,10 @@ mod tests {
             "Date": "2024-01-04", "O": 100.0, "H": 120.0, "L": 90.0,
             "C": 110.0, "Vo": 101.0,
             "AdjO": 50.0, "AdjH": 60.0, "AdjL": 45.0,
-            "AdjC": 55.0, "AdjVo": 202.5
+            "AdjC": 55.0, "AdjVo": 202.5, "AdjFactor": 0.5
         });
         let row = model::RowStock::from(Response(&data));
+        assert_eq!(row.adj_factor, Some(0.5));
         let stock = model::Stock::try_from(row).unwrap();
         assert_eq!((stock.open, stock.close, stock.volume), (100.0, 110.0, 101));
         assert_eq!(
