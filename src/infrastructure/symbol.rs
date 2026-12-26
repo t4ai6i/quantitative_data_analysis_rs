@@ -17,7 +17,7 @@ impl TryFrom<(&str, &str)> for Symbol {
         let symbol = if market.is_empty() {
             code.to_owned()
         } else {
-            format!("{}.{}", code, &market)
+            format!("{}.{}", code, market)
         };
         Ok(Self(symbol))
     }
