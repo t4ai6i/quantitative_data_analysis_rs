@@ -113,6 +113,7 @@ mod tests {
             adj_close: Some(5.5),
             volume: Some(100),
             adj_volume: Some(200.5),
+            adj_factor: None,
         };
         let query = queries::get_stocks_by_date::Query {
             date: valid.date.unwrap(),

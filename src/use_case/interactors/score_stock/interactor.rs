@@ -469,7 +469,10 @@ fn evaluate(
                 per.inputs.insert("forecast_eps".to_string(), eps);
                 per.source_disclosures
                     .push(disclosure_reference(disclosure, scope));
-                per.result = calculate_ratio(price, eps, &mut per.reasons);
+                match corporate_action_reason(data, disclosure.disclosed_date) {
+                    Some(reason) => per.reasons.push(reason),
+                    None => per.result = calculate_ratio(price, eps, &mut per.reasons),
+                }
             }
             Err(reason) => per.reasons.push(reason),
         }
@@ -492,7 +495,10 @@ fn evaluate(
                 pbr.inputs.insert("actual_bps".to_string(), bps);
                 pbr.source_disclosures
                     .push(disclosure_reference(disclosure, scope));
-                pbr.result = calculate_ratio(price, bps, &mut pbr.reasons);
+                match corporate_action_reason(data, disclosure.disclosed_date) {
+                    Some(reason) => pbr.reasons.push(reason),
+                    None => pbr.result = calculate_ratio(price, bps, &mut pbr.reasons),
+                }
             }
             Err(reason) => pbr.reasons.push(reason),
         }
@@ -545,16 +551,21 @@ fn evaluate(
                 dividend
                     .source_disclosures
                     .push(disclosure_reference(disclosure, scope));
-                dividend.result = match (amount, price) {
-                    (Some(amount), Some(price)) => validate_value(amount / price * 100.0),
-                    (None, _) => {
-                        dividend.reasons.push(output::ScoreReasonCode::MissingValue);
-                        None
+                match corporate_action_reason(data, disclosure.disclosed_date) {
+                    Some(reason) => dividend.reasons.push(reason),
+                    None => {
+                        dividend.result = match (amount, price) {
+                            (Some(amount), Some(price)) => validate_value(amount / price * 100.0),
+                            (None, _) => {
+                                dividend.reasons.push(output::ScoreReasonCode::MissingValue);
+                                None
+                            }
+                            (_, None) => None,
+                        };
+                        if amount.is_some() && price.is_some() && dividend.result.is_none() {
+                            dividend.reasons.push(output::ScoreReasonCode::InvalidValue);
+                        }
                     }
-                    (_, None) => None,
-                };
-                if amount.is_some() && price.is_some() && dividend.result.is_none() {
-                    dividend.reasons.push(output::ScoreReasonCode::InvalidValue);
                 }
             }
             Err(reason) => dividend.reasons.push(reason),
@@ -1243,7 +1254,7 @@ fn price_input(data: &FetchScoringData) -> (Option<f64>, Vec<output::ScoreReason
     if price.date != Some(data.target_date) {
         return (None, vec![output::ScoreReasonCode::PriceDateMismatch]);
     }
-    let Some(value) = price.adj_close else {
+    let Some(value) = price.close else {
         return (None, vec![output::ScoreReasonCode::MissingPrice]);
     };
     if !value.is_finite() {
@@ -1253,6 +1264,27 @@ fn price_input(data: &FetchScoringData) -> (Option<f64>, Vec<output::ScoreReason
         return (None, vec![output::ScoreReasonCode::NonPositivePrice]);
     }
     (Some(value), Vec::new())
+}
+
+/// Per-share disclosure values are unadjusted, so a split or reverse split after the disclosure
+/// makes `close / value` meaningless. Share-count conversion is avoided on purpose: a disclosure
+/// already stated on a post-split basis would be corrected twice.
+fn corporate_action_reason(
+    data: &FetchScoringData,
+    disclosed_date: Option<NaiveDate>,
+) -> Option<output::ScoreReasonCode> {
+    let unverifiable = Some(output::ScoreReasonCode::CorporateActionUnverifiable);
+    let (Some(range), Some(disclosed_date)) = (data.price_range.as_ref(), disclosed_date) else {
+        return unverifiable;
+    };
+    if data
+        .price_adjustments
+        .iter()
+        .any(|adjustment| adjustment.date > disclosed_date && adjustment.date <= data.target_date)
+    {
+        return Some(output::ScoreReasonCode::CorporateActionAfterDisclosure);
+    }
+    (disclosed_date < range.from).then_some(output::ScoreReasonCode::CorporateActionUnverifiable)
 }
 
 fn calculate_ratio(
@@ -1773,7 +1805,8 @@ mod tests {
         AccountingScope, FinancialDisclosure, OperatingProfitPeriod,
     };
     use crate::presenter::presenters::fetch_scoring_data::output::{
-        FetchCompany, FetchPrice, FetchScoringData, FetchStatus,
+        FetchCompany, FetchPrice, FetchPriceAdjustment, FetchPriceRange, FetchScoringData,
+        FetchStatus,
     };
     use crate::presenter::presenters::score_stock::output::{
         ComponentDetail, FiscalQuarter, ForecastHistoryStatus, ForecastHorizon, ForecastMetric,
@@ -1918,8 +1951,13 @@ mod tests {
             price: Some(FetchPrice {
                 date: Some(date("2025-03-31")),
                 close: Some(100.0),
-                adj_close: Some(100.0),
+                adj_close: Some(50.0),
             }),
+            price_range: Some(FetchPriceRange {
+                from: date("2023-03-31"),
+                to: date("2025-03-31"),
+            }),
+            price_adjustments: vec![],
             latest_statement: None,
             full_year_sales: vec![],
             financial_disclosures: vec![
@@ -3406,5 +3444,106 @@ mod tests {
                 .reasons
                 .contains(&ForecastReasonCode::InterimActualReported)
         );
+    }
+
+    async fn score_with_adjustments(
+        adjustments: &[(&str, f64)],
+        range_from: Option<&str>,
+    ) -> super::output::ScoreStock {
+        let mut data = build_ok_data();
+        data.price_range = range_from.map(|from| FetchPriceRange {
+            from: date(from),
+            to: data.target_date,
+        });
+        data.price_adjustments = adjustments
+            .iter()
+            .map(|(day, adj_factor)| FetchPriceAdjustment {
+                date: date(day),
+                adj_factor: *adj_factor,
+            })
+            .collect();
+        ScoreStock::new()
+            .handle(build_input(data, ValueScorePolicy::standard()))
+            .await
+            .unwrap()
+    }
+
+    // build_ok_data: BPS from the 2024-05-10 annual disclosure, EPS / DivAnn from 2025-02-10.
+    fn price_metrics(
+        actual: &super::output::ScoreStock,
+    ) -> [(Option<f64>, Vec<ScoreReasonCode>); 3] {
+        ["per", "pbr", "dividend_yield"].map(|name| {
+            let metric = &actual.metrics[name];
+            (metric.result, metric.reasons.clone())
+        })
+    }
+
+    #[tokio::test]
+    async fn prices_use_unadjusted_close_when_no_split_follows_disclosures() {
+        let actual = score_with_adjustments(&[], Some("2023-03-31")).await;
+        assert_eq!(
+            price_metrics(&actual).map(|(result, _)| result),
+            [Some(5.0), Some(0.5), Some(5.0)]
+        );
+        let actual = score_with_adjustments(&[("2024-01-10", 0.5)], Some("2023-03-31")).await;
+        assert_eq!(
+            price_metrics(&actual).map(|(result, _)| result),
+            [Some(5.0), Some(0.5), Some(5.0)]
+        );
+        let actual = score_with_adjustments(&[("2025-02-10", 0.5)], Some("2023-03-31")).await;
+        assert_eq!(
+            price_metrics(&actual)[0].0,
+            Some(5.0),
+            "a split on the disclosure date is not after it"
+        );
+    }
+
+    #[tokio::test]
+    async fn split_after_only_the_older_disclosure_nulls_only_pbr() {
+        let actual = score_with_adjustments(&[("2025-01-10", 0.8333)], Some("2023-03-31")).await;
+        let [per, pbr, dividend] = price_metrics(&actual);
+        assert_eq!(per, (Some(5.0), vec![]));
+        assert_eq!(
+            pbr,
+            (None, vec![ScoreReasonCode::CorporateActionAfterDisclosure])
+        );
+        assert_eq!(dividend, (Some(5.0), vec![]));
+        assert_eq!(actual.metrics["roe"].result, Some(20.0));
+        assert_eq!(actual.metrics["sales_growth"].result, Some(15.0));
+    }
+
+    #[tokio::test]
+    async fn split_or_reverse_split_after_all_disclosures_nulls_every_price_metric() {
+        for factor in [0.333, 10.0] {
+            let actual =
+                score_with_adjustments(&[("2025-03-01", factor)], Some("2023-03-31")).await;
+            for (result, reasons) in price_metrics(&actual) {
+                assert_eq!(result, None);
+                assert_eq!(
+                    reasons,
+                    vec![ScoreReasonCode::CorporateActionAfterDisclosure]
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_or_short_price_history_is_unverifiable() {
+        for range_from in [None, Some("2024-06-01")] {
+            let actual = score_with_adjustments(&[], range_from).await;
+            let [per, pbr, dividend] = price_metrics(&actual);
+            assert_eq!(
+                pbr,
+                (None, vec![ScoreReasonCode::CorporateActionUnverifiable])
+            );
+            assert_eq!(
+                per.1
+                    .contains(&ScoreReasonCode::CorporateActionUnverifiable),
+                range_from.is_none()
+            );
+            assert_eq!(per.0.is_none(), range_from.is_none());
+            assert_eq!(dividend.0.is_none(), range_from.is_none());
+            assert_eq!(actual.metrics["roe"].result, Some(20.0));
+        }
     }
 }
