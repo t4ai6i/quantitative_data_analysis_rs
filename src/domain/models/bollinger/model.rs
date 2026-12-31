@@ -2,8 +2,7 @@ use crate::domain::models::stock::model::Stock;
 use crate::domain::models::technical_analysis::model::{DerivedFact, MetricKind};
 use chrono::NaiveDate;
 use deref_derive::{Deref, DerefMut};
-use ta::Next;
-use ta::indicators::BollingerBands;
+use ta_lib::{Core, MAType};
 
 #[derive(Debug, Copy, Clone, PartialOrd, PartialEq, Default)]
 pub struct Bollinger {
@@ -26,23 +25,39 @@ impl<const PERIOD: usize> From<&[Stock]> for Bollingers<PERIOD> {
             return Self(vec![]);
         }
 
-        // Use unwrap because PERIOD > 0 is asserted at compile time.
-        let mut bb = BollingerBands::new(PERIOD, 2.0).unwrap();
-        let mut bollingers = Vec::with_capacity(value.len() - PERIOD + 1);
-        for (index, stock) in value.iter().enumerate() {
-            let output = bb.next(stock.adj_close);
-            if index < PERIOD - 1 {
-                continue;
-            }
-
-            bollingers.push(Bollinger {
+        let closes: Vec<f64> = value.iter().map(|stock| stock.adj_close).collect();
+        // TA-Lib starts at 2: over a single close, all three bands are that close.
+        let mut upper = closes[PERIOD - 1..].to_vec();
+        let mut middle = upper.clone();
+        let mut lower = upper.clone();
+        if PERIOD > 1 {
+            // Use unwrap because the period and the input length are checked above.
+            Core::new()
+                .bbands(
+                    0,
+                    closes.len() - 1,
+                    &closes,
+                    PERIOD as i32,
+                    2.0,
+                    2.0,
+                    MAType::SMA,
+                    &mut upper,
+                    &mut middle,
+                    &mut lower,
+                )
+                .unwrap();
+        }
+        let bollingers = value[PERIOD - 1..]
+            .iter()
+            .enumerate()
+            .map(|(index, stock)| Bollinger {
                 date: stock.date,
                 period: PERIOD as u32,
-                middle: output.average,
-                upper: output.upper,
-                lower: output.lower,
-            });
-        }
+                middle: middle[index],
+                upper: upper[index],
+                lower: lower[index],
+            })
+            .collect();
         Self(bollingers)
     }
 }
@@ -117,9 +132,40 @@ mod tests {
         let result = Bollingers::<20>::from(stocks.as_slice());
 
         assert_eq!(result.len(), 6);
+        assert_eq!(result[0].date, stocks[19].date);
+        assert_eq!(result[5].date, stocks[24].date);
         assert!(result.iter().all(|b| (b.middle - 100.0).abs() < 1e-10));
         assert!(result.iter().all(|b| (b.upper - 100.0).abs() < 1e-10));
         assert!(result.iter().all(|b| (b.lower - 100.0).abs() < 1e-10));
+    }
+
+    #[test]
+    fn single_day_period_collapses_onto_the_close() {
+        let stocks = [100.0, 101.0, 99.0]
+            .iter()
+            .enumerate()
+            .map(|(i, close)| {
+                stock(
+                    NaiveDate::from_ymd_opt(2024, 1, 1 + i as u32).unwrap(),
+                    *close,
+                )
+            })
+            .collect::<Vec<_>>();
+
+        let result = Bollingers::<1>::from(stocks.as_slice());
+
+        assert_eq!(result.len(), 3);
+        for (band, stock) in result.iter().zip(&stocks) {
+            assert_eq!(
+                (band.date, band.lower, band.middle, band.upper),
+                (
+                    stock.date,
+                    stock.adj_close,
+                    stock.adj_close,
+                    stock.adj_close
+                )
+            );
+        }
     }
 
     #[test]

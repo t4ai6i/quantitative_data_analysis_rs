@@ -5,8 +5,7 @@ use crate::domain::models::technical_analysis::model::{
 };
 use chrono::NaiveDate;
 use deref_derive::{Deref, DerefMut};
-use ta::Next;
-use ta::indicators::MovingAverageConvergenceDivergence;
+use ta_lib::{Core, EMAVariation};
 
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]
 pub struct MACD {
@@ -41,7 +40,8 @@ pub struct MACDs<const F: usize, const S: usize, const SG: usize>(Vec<MACD>);
 ///   };
 ///   let stocks = dsv.get_stocks(&query).await.unwrap();
 ///   let macds = MACDs::<FAST_PERIOD, SLOW_PERIOD, SIGNAL_PERIOD>::from(stocks.as_slice());
-///   assert_eq!(macds.len(), 35);
+///   // 35 days of prices: the first value needs 26 days for the slow EMA, then 8 more for the signal.
+///   assert_eq!(macds.len(), 2);
 /// });
 /// ```
 impl<const F: usize, const S: usize, const SG: usize> From<&[Stock]> for MACDs<F, S, SG> {
@@ -55,17 +55,43 @@ impl<const F: usize, const S: usize, const SG: usize> From<&[Stock]> for MACDs<F
         const {
             assert!(SG > 0, "SG(signal period) is greater than 0");
         }
-        let mut macd = MovingAverageConvergenceDivergence::new(F, S, SG).unwrap();
-        let macds = value
+        // Each EMA starts on its first input, and has a value from its period-th day on.
+        // Use unwrap because the periods are asserted at compile time.
+        let core = Core::builder()
+            .ema_variation(EMAVariation::FirstBarSeed)
+            .build()
+            .unwrap();
+        let ema = |values: &[f64], period: usize| {
+            let mut emas = vec![0.0; values.len() - period + 1];
+            core.ema(0, values.len() - 1, values, period as i32, &mut emas)
+                .unwrap();
+            emas
+        };
+
+        let first_macd = F.max(S) - 1;
+        let first_signal = first_macd + SG - 1;
+        if value.len() <= first_signal {
+            return Self(vec![]);
+        }
+
+        let closes: Vec<f64> = value.iter().map(|stock| stock.adj_close).collect();
+        let fast = ema(&closes, F);
+        let slow = ema(&closes, S);
+        let macds: Vec<f64> = fast[first_macd + 1 - F..]
             .iter()
-            .map(|stock| {
-                let (macd, signal, histogram) = macd.next(stock.adj_close).into();
-                MACD {
-                    date: stock.date,
-                    macd,
-                    signal,
-                    histogram,
-                }
+            .zip(&slow[first_macd + 1 - S..])
+            .map(|(fast, slow)| fast - slow)
+            .collect();
+        let signals = ema(&macds, SG);
+
+        let macds = value[first_signal..]
+            .iter()
+            .zip(macds[SG - 1..].iter().zip(signals))
+            .map(|(stock, (&macd, signal))| MACD {
+                date: stock.date,
+                macd,
+                signal,
+                histogram: macd - signal,
             })
             .collect::<Vec<MACD>>();
         MACDs(macds)
@@ -166,10 +192,10 @@ mod tests {
 
     #[test]
     fn converts_macd_and_signal_to_derived_facts() {
-        let stocks = (0..30)
+        let stocks = (0..40)
             .map(|i| {
                 stock(
-                    NaiveDate::from_ymd_opt(2024, 1, 1 + i as u32).unwrap(),
+                    NaiveDate::from_ymd_opt(2024, 1, 1).unwrap() + chrono::Duration::days(i),
                     100.0 + i as f64,
                 )
             })
@@ -183,6 +209,30 @@ mod tests {
         assert!(facts.iter().all(|fact| fact.period.is_some()));
         assert!(facts.iter().all(|fact| fact.value.is_finite()));
         assert_eq!(facts.len(), macds.len() * 2);
+    }
+
+    #[test]
+    fn starts_once_slow_ema_and_signal_have_their_periods() {
+        let start_date = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+        let stocks = (0..40)
+            .map(|i| {
+                stock(
+                    start_date + chrono::Duration::days(i),
+                    100.0 + (i * 7 % 11) as f64,
+                )
+            })
+            .collect::<Vec<_>>();
+
+        assert!(MACDs::<12, 26, 9>::from(&stocks[..33]).is_empty());
+        let macds = MACDs::<12, 26, 9>::from(stocks.as_slice());
+
+        assert_eq!(macds.len(), 7);
+        assert_eq!(macds[0].date, stocks[33].date);
+        assert!((macds[0].macd - -0.045120575553).abs() < 1e-9);
+        assert!((macds[0].signal - 0.449658194626).abs() < 1e-9);
+        assert_eq!(macds[6].date, stocks[39].date);
+        assert!((macds[6].macd - 0.502179558718).abs() < 1e-9);
+        assert!((macds[6].signal - 0.373642310577).abs() < 1e-9);
     }
 
     #[test]
