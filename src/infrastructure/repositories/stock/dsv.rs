@@ -33,7 +33,7 @@ where
             .with_context(|| {
                 format!(
                     "Not found stock: {:?}\n{}",
-                    &query,
+                    query,
                     Backtrace::force_capture()
                 )
             })

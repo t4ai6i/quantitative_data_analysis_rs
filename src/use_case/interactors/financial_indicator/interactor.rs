@@ -40,9 +40,9 @@ where
             end_date: Some(input.target_date),
         };
         let stocks = self.stock_repository.get_stocks(&query).await?;
-        let _stock = stocks.last().ok_or_else(|| {
-            anyhow::anyhow!("no valid stock within one-week period. {:?}", &query)
-        })?;
+        let _stock = stocks
+            .last()
+            .ok_or_else(|| anyhow::anyhow!("no valid stock within one-week period. {:?}", query))?;
 
         let financial_indicator = model::FinancialIndicator::default();
 

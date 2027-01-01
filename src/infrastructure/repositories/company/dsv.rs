@@ -27,7 +27,7 @@ where
             .with_context(|| {
                 format!(
                     "Not found company: {:?}\n{}",
-                    &query,
+                    query,
                     Backtrace::force_capture()
                 )
             })
