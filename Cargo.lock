@@ -1173,7 +1173,7 @@ dependencies = [
 
 [[package]]
 name = "quantitative-data-analysis-rs"
-version = "0.45.0"
+version = "0.46.0"
 dependencies = [
  "anyhow",
  "async-trait",
