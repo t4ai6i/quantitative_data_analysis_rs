@@ -2,7 +2,7 @@ use crate::domain::models::stock::model::Stock;
 use crate::domain::models::technical_analysis::model::{DerivedFact, MetricKind};
 use chrono::NaiveDate;
 use deref_derive::{Deref, DerefMut};
-use fin_primitives::signals::batch_f64::{AtrSeed, atr};
+use ta_lib::Core;
 
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]
 pub struct ATR {
@@ -26,10 +26,22 @@ impl<const PERIOD: usize> From<&[Stock]> for ATRs<PERIOD> {
         let high: Vec<f64> = value.iter().map(|stock| stock.adj_high).collect();
         let low: Vec<f64> = value.iter().map(|stock| stock.adj_low).collect();
         let close: Vec<f64> = value.iter().map(|stock| stock.adj_close).collect();
-        let atrs = atr(&high, &low, &close, PERIOD, AtrSeed::TaLib)
+        let mut atrs = vec![0.0; value.len() - PERIOD];
+        // Use unwrap because the period and the input length are checked above.
+        Core::new()
+            .atr(
+                0,
+                value.len() - 1,
+                &high,
+                &low,
+                &close,
+                PERIOD as i32,
+                &mut atrs,
+            )
+            .unwrap();
+        let atrs = atrs
             .into_iter()
-            .zip(value)
-            .skip(PERIOD)
+            .zip(&value[PERIOD..])
             .map(|(atr_value, stock)| ATR {
                 date: stock.date,
                 period: PERIOD as u32,

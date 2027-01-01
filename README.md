@@ -281,9 +281,9 @@ Technical analysis uses adjusted OHLC and volume consistently: SMA, MACD, RSI,
 Bollinger bands, ATR, volume ratios, price/SMA comparisons, crossover returns,
 high/low direction, candlestick patterns, and chart/table values. Crossover
 returns are price returns excluding dividends, not total returns. ATR uses
-adjusted high/low and previous adjusted close with the existing `ta` EMA
-smoothing (`2 / (period + 1)`), not Wilder smoothing. Volume ratios compare the
-current adjusted volume against the previous N bars, excluding the current bar.
+adjusted high/low and previous adjusted close with Wilder smoothing. Volume
+ratios compare the current adjusted volume against the previous N bars, excluding
+the current bar.
 Analysis-result `volume` and chart-view `volumes()` now use `f64` to avoid
 truncating fractional adjusted volume. Financial valuation inputs and stored
 source fields are unchanged.

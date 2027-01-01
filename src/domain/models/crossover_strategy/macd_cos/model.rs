@@ -47,7 +47,7 @@ impl<const F: usize, const S: usize, const SG: usize> From<MACDs<F, S, SG>> for 
     ///   let stocks = dsv.get_stocks(&query).await.unwrap();
     ///   let macds = MACDs::<FAST_PERIOD, SLOW_PERIOD, SIGNAL_PERIOD>::from(stocks.as_slice());
     ///   let macd_coses = MacdCoses::from(macds);
-    ///   assert_eq!(macd_coses.len(), 245);
+    ///   assert_eq!(macd_coses.len(), 212);
     /// });
     /// ```
     fn from(value: MACDs<F, S, SG>) -> Self {

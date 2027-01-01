@@ -7,9 +7,7 @@ use crate::domain::models::technical_analysis::model::{
 use crate::domain::models::volume;
 use chrono::NaiveDate;
 use deref_derive::{Deref, DerefMut};
-use rayon::prelude::*;
-use ta::Next;
-use ta::indicators::SimpleMovingAverage;
+use ta_lib::Core;
 
 /// 調整済み終値、調整済み取引高の単純移動平均
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]
@@ -62,23 +60,38 @@ impl<const N: usize> From<&[Stock]> for SMAs<N> {
     ///
     /// ```
     fn from(value: &[Stock]) -> Self {
-        let vec_sma = value
-            .par_windows(N)
-            .map(|stocks| {
-                // 調整済み終値と調整済み取引高のN日単純移動平均
-                let mut sma_close = SimpleMovingAverage::new(N).unwrap();
-                let mut sma_volume = SimpleMovingAverage::new(N).unwrap();
-                let mut close = 0.0;
-                let mut volume = 0.0;
-                for stock in stocks {
-                    close = sma_close.next(stock.adj_close);
-                    volume = sma_volume.next(stock.adj_volume);
-                }
-                SMA {
-                    date: stocks.last().unwrap().date,
-                    close: close::model::F64(close),
-                    volume: volume::model::F64(volume),
-                }
+        const {
+            assert!(N > 0, "SMA period must be > 0");
+        }
+        if value.len() < N {
+            return Self(vec![]);
+        }
+
+        // 調整済み終値と調整済み取引高のN日単純移動平均
+        let core = Core::new();
+        let average = |values: Vec<f64>| {
+            // One call per window: a running total over the whole series would carry rounding
+            // from past prices, and price/SMA comparisons need exact values on repeated prices.
+            values
+                .windows(N)
+                .map(|window| {
+                    let mut average = [0.0];
+                    // Use unwrap because the period and the input length are checked above.
+                    core.sma(0, N - 1, window, N as i32, &mut average).unwrap();
+                    average[0]
+                })
+                .collect::<Vec<f64>>()
+        };
+        let closes = average(value.iter().map(|stock| stock.adj_close).collect());
+        let volumes = average(value.iter().map(|stock| stock.adj_volume).collect());
+
+        let vec_sma = value[N - 1..]
+            .iter()
+            .zip(closes.into_iter().zip(volumes))
+            .map(|(stock, (close, volume))| SMA {
+                date: stock.date,
+                close: close::model::F64(close),
+                volume: volume::model::F64(volume),
             })
             .collect::<Vec<SMA<N>>>();
         Self(vec_sma)
@@ -212,6 +225,24 @@ mod tests {
             NaiveDate::from_ymd_opt(2024, 1, 6).unwrap()
         );
         assert!((facts.last().unwrap().value - 104.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn repeated_price_equals_its_average() {
+        let start_date = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+        let stocks = (0..60)
+            .map(|i| {
+                stock(
+                    start_date + chrono::Duration::days(i),
+                    1000.0 - 0.1 * i.min(54) as f64,
+                    1_000,
+                )
+            })
+            .collect::<Vec<_>>();
+
+        let smas = SMAs::<5>::from(stocks.as_slice());
+
+        assert_eq!(smas.last().unwrap().close.0, stocks[59].adj_close);
     }
 
     #[test]
