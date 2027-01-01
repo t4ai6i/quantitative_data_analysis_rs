@@ -28,8 +28,7 @@ query-string-builder = "0.8.0"
 rayon = "1.11.0"
 deref-derive = "0.1.0"
 dirs = "7.0.0"
-ta = "=0.5.0"
-fin-primitives = { version = "4.0.1", default-features = false, features = ["indicators"] }
+ta-lib = "0.8.4"
 
 [dev-dependencies]
 indoc = "2.0.7"

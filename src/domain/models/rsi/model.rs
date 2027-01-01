@@ -2,7 +2,8 @@ use crate::domain::models::stock::model::Stock;
 use crate::domain::models::technical_analysis::model::{DerivedFact, MetricKind};
 use chrono::NaiveDate;
 use deref_derive::{Deref, DerefMut};
-use fin_primitives::signals::batch_f64::rsi;
+use std::cmp::Ordering;
+use ta_lib::Core;
 
 #[derive(Debug, Copy, Clone, PartialOrd, PartialEq, Default)]
 pub struct RSI {
@@ -24,17 +25,32 @@ impl<const PERIOD: usize> From<&[Stock]> for RSIs<PERIOD> {
         }
 
         let closes: Vec<f64> = value.iter().map(|stock| stock.adj_close).collect();
-        let rsis = rsi(&closes, PERIOD)
-            .into_iter()
-            .zip(value)
-            .skip(PERIOD)
-            .map(|(rsi_value, stock)| RSI {
-                date: stock.date,
-                period: PERIOD as u32,
-                value: rsi_value,
-            })
-            .collect();
-        Self(rsis)
+        let mut rsis = vec![0.0; closes.len() - PERIOD];
+        if PERIOD == 1 {
+            // TA-Lib starts at 2: over a single change, RSI is only its direction.
+            for (rsi, pair) in rsis.iter_mut().zip(closes.windows(2)) {
+                *rsi = match pair[1].partial_cmp(&pair[0]) {
+                    Some(Ordering::Greater) => 100.0,
+                    Some(Ordering::Less) => 0.0,
+                    _ => 50.0,
+                };
+            }
+        } else {
+            // Use unwrap because the period and the input length are checked above.
+            Core::new()
+                .rsi(0, closes.len() - 1, &closes, PERIOD as i32, &mut rsis)
+                .unwrap();
+        }
+        Self(
+            rsis.into_iter()
+                .zip(&value[PERIOD..])
+                .map(|(rsi_value, stock)| RSI {
+                    date: stock.date,
+                    period: PERIOD as u32,
+                    value: rsi_value,
+                })
+                .collect(),
+        )
     }
 }
 
@@ -120,6 +136,43 @@ mod tests {
         let last = rsis.last().unwrap().value;
         assert!(last < 30.0);
         assert!(last >= 0.0);
+    }
+
+    #[test]
+    fn unchanged_price_reports_neutral_rsi() {
+        let stocks = (0..20)
+            .map(|i| {
+                stock(
+                    NaiveDate::from_ymd_opt(2024, 1, 1 + i as u32).unwrap(),
+                    100.0,
+                )
+            })
+            .collect::<Vec<_>>();
+
+        let rsis = RSIs::<14>::from(stocks.as_slice());
+
+        assert_eq!(rsis.len(), 6);
+        assert!(rsis.iter().all(|rsi| rsi.value == 50.0));
+    }
+
+    #[test]
+    fn single_day_period_reports_the_direction_of_the_change() {
+        let stocks = [100.0, 101.0, 99.0, 99.0]
+            .iter()
+            .enumerate()
+            .map(|(i, close)| {
+                stock(
+                    NaiveDate::from_ymd_opt(2024, 1, 1 + i as u32).unwrap(),
+                    *close,
+                )
+            })
+            .collect::<Vec<_>>();
+
+        let rsis = RSIs::<1>::from(stocks.as_slice());
+
+        let values = rsis.iter().map(|rsi| rsi.value).collect::<Vec<_>>();
+        assert_eq!(values, vec![100.0, 0.0, 50.0]);
+        assert_eq!(rsis[0].date, stocks[1].date);
     }
 
     #[test]

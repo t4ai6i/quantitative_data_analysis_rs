@@ -2,8 +2,7 @@ use crate::domain::models::stock::model::Stock;
 use crate::domain::models::technical_analysis::model::{DerivedFact, MetricKind};
 use chrono::NaiveDate;
 use deref_derive::{Deref, DerefMut};
-use ta::Next;
-use ta::indicators::SimpleMovingAverage;
+use ta_lib::Core;
 
 #[derive(Debug, Copy, Clone, PartialOrd, PartialEq, Default)]
 pub struct VolumeSpike {
@@ -24,19 +23,19 @@ impl<const PERIOD: usize> From<&[Stock]> for VolumeSpikes<PERIOD> {
             return Self(vec![]);
         }
 
-        // use unwrap because PERIOD > 0 is asserted at compile time
-        let mut sma = SimpleMovingAverage::new(PERIOD).unwrap();
-        let mut volume_spikes = Vec::with_capacity(value.len() - PERIOD);
+        // average of previous PERIOD bars (current bar is excluded)
+        let volumes: Vec<f64> = value[..value.len() - 1]
+            .iter()
+            .map(|stock| stock.adj_volume)
+            .collect();
+        let mut averages = vec![0.0; volumes.len() - PERIOD + 1];
+        // Use unwrap because the period and the input length are checked above.
+        Core::new()
+            .sma(0, volumes.len() - 1, &volumes, PERIOD as i32, &mut averages)
+            .unwrap();
 
-        for (index, stock) in value.iter().enumerate() {
-            // average of previous PERIOD bars (current bar is excluded)
-            if index == 0 {
-                continue;
-            }
-            let average_volume = sma.next(value[index - 1].adj_volume);
-            if index < PERIOD {
-                continue;
-            }
+        let mut volume_spikes = Vec::with_capacity(averages.len());
+        for (stock, average_volume) in value[PERIOD..].iter().zip(averages) {
             let ratio = if average_volume > 0.0 {
                 stock.adj_volume / average_volume
             } else {
